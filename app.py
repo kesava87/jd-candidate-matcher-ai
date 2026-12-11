@@ -1,49 +1,158 @@
-from flask import Flask, request, render_template_string
+import streamlit as st
 from urllib.parse import quote_plus
-import re, os
+from datetime import datetime
+import json
+import re
 
-app = Flask(__name__)
-HTML = """
-<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>JD Candidate Matcher AI</title>
+st.set_page_config(page_title="AI JD Candidate Finder", page_icon="🔎", layout="centered")
+DB = "jd_records.json"
+
+st.markdown("""
 <style>
-body{font-family:system-ui;background:#10121a;color:#f5f6fb;margin:0;padding:18px}.wrap{max-width:850px;margin:auto}
-.hero{padding:22px;border-radius:18px;background:linear-gradient(135deg,#30206b,#173b63);margin-bottom:18px}
-.card{background:#1b1e2a;border:1px solid #34384a;border-radius:16px;padding:18px;margin-bottom:16px}
-label{display:block;font-weight:650;margin:12px 0 6px}input,textarea{width:100%;box-sizing:border-box;background:#11141d;color:white;border:1px solid #42475a;border-radius:10px;padding:12px;font:inherit}
-textarea{min-height:150px}button{background:#8b5cf6;color:white;border:0;border-radius:10px;padding:13px;font-weight:700;font:inherit;margin-top:14px;width:100%}
-a{color:#a5c8ff;overflow-wrap:anywhere}.tag{display:inline-block;background:#30364b;padding:5px 9px;border-radius:20px;margin:4px;font-size:13px}
-.result{border-top:1px solid #3a3e50;padding:12px 0}.small{font-size:13px;color:#aeb6ca}
-</style></head><body><div class="wrap">
-<div class="hero"><h1>JD Candidate Matcher AI</h1><p>Prototype • Search links + keyword assistance</p></div>
-<div class="card"><form method="post"><label>Job Title</label><input name="job_title" placeholder="e.g. Python Developer" value="{{job_title}}" required>
-<label>Job Description</label><textarea name="jd" placeholder="Paste the job description..." required>{{jd}}</textarea>
-<button>Analyze JD & Generate Search Links</button></form></div>
-{% if submitted %}<div class="card"><h2>JD keywords</h2>{% for k in keywords %}<span class="tag">{{k}}</span>{% endfor %}
-<p class="small">Simple keyword extraction; not AI ranking. Salary/pay terms are omitted from search phrases.</p>
-<h2>Candidate search links</h2><p>Review profiles manually. This prototype does not scrape or log in to platforms.</p>
-{% for site,url in links %}<div class="result"><b>{{site}}</b><br><a href="{{url}}" target="_blank" rel="noopener">Open search in browser</a></div>{% endfor %}</div>{% endif %}
-<div class="small">Demo only. Follow platform terms and candidate privacy rules.</div></div></body></html>
-"""
-STOP = set("a an the and or but for to of in on at with from by as is are be this that will have has should must years year experience skills skill job role candidate candidates required preferred responsibilities requirements salary pay hourly rate compensation".split())
-def keywords(title, jd):
-    words=re.findall(r"[a-z][a-z0-9+#.]{1,}", re.sub(r"[^a-z0-9+#. ]"," ",(title+" "+jd).lower()))
-    freq={}
-    for w in words:
-        w=w.strip(".")
-        if w not in STOP and len(w)>1: freq[w]=freq.get(w,0)+1
-    return sorted(freq,key=lambda x:(-freq[x],x))[:12]
-@app.route("/",methods=["GET","POST"])
-def home():
-    title=jd=""; kws=[]; links=[]; submitted=False
-    if request.method=="POST":
-        title=request.form.get("job_title","").strip(); jd=request.form.get("jd","").strip()
-        submitted=bool(title and jd)
-        if submitted:
-            kws=keywords(title,jd); phrase=" ".join([title]+kws[:8])
-            links=[
-              ("Naukri","https://www.google.com/search?q="+quote_plus("site:naukri.com "+phrase+" candidate resume")),
-              ("Indeed","https://www.google.com/search?q="+quote_plus("site:indeed.com "+phrase+" resume candidate")),
-              ("Foundit","https://www.google.com/search?q="+quote_plus("site:foundit.in "+phrase+" resume candidate"))]
-    return render_template_string(HTML,job_title=title,jd=jd,keywords=kws,links=links,submitted=submitted)
-if __name__=="__main__": app.run(host="0.0.0.0",port=int(os.environ.get("PORT",5000)))
+.stApp {background:#101116;color:#f5f5f7;}
+.block-container {max-width:760px;padding-top:1.4rem;padding-bottom:2rem;}
+h1 {font-size:2rem!important;line-height:1.2!important;}
+[data-testid="stTextInput"] input, [data-testid="stTextArea"] textarea {background:#202128!important;color:#fff!important;border:1px solid #393a45!important;border-radius:12px!important;}
+.stButton button {background:#d6425b;color:white;border:0;border-radius:12px;height:3.2rem;font-weight:700;width:100%;}
+</style>
+""", unsafe_allow_html=True)
+
+st.title("🔎 AI JD Candidate Finder")
+st.caption("Enter a job title and JD. Search links are generated for Naukri, Indeed, Foundit, and GitHub.")
+
+def load_records():
+    try:
+        with open(DB, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+def save_records(data):
+    try:
+        with open(DB, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except OSError:
+        st.warning("Storage may be temporary on the free hosting plan. Export your records.")
+
+def remove_hourly_pay(text):
+    patterns = [
+        r'(?i)\$\s?\d+(?:\.\d+)?\s*(?:-|to)\s*\$?\s?\d+(?:\.\d+)?\s*(?:/\s*(?:hour|hr)|per\s+hour|hourly)',
+        r'(?i)\$\s?\d+(?:\.\d+)?\s*(?:/\s*(?:hour|hr)|per\s+hour|hourly)',
+        r'(?i)\b(?:USD\s*)?\d+(?:\.\d+)?\s*(?:-|to)\s*(?:USD\s*)?\d+(?:\.\d+)?\s*(?:dollars?\s*)?(?:/\s*(?:hour|hr)|per\s+hour|hourly)',
+        r'(?i)\b(?:pay rate|hourly rate|rate per hour|compensation per hour)\s*[:=-]?\s*\$?\s*\d+(?:\.\d+)?(?:\s*(?:-|to)\s*\$?\s*\d+(?:\.\d+)?)?',
+    ]
+    cleaned = text
+    for pattern in patterns:
+        cleaned = re.sub(pattern, " ", cleaned)
+    return cleaned
+
+SKILLS = ["Python","Java","PHP","JavaScript","TypeScript","C#","C++","SQL","PostgreSQL","MySQL","MongoDB","Django","Flask","FastAPI","REST API","AWS","Azure","GCP","Docker","Kubernetes","Linux","Git","HTML","CSS","React","Angular","Node.js","Spark","Hadoop","Machine Learning","Data Engineering","Terraform","Jenkins","CI/CD","Selenium","QA","DevOps","SRE","Power BI","Tableau","Excel","Salesforce","ServiceNow","Cybersecurity","C","Go","Ruby","Swift","Kotlin"]
+
+def extract_skills(jd):
+    lower = remove_hourly_pay(jd).lower()
+    found = []
+    for skill in SKILLS:
+        if skill.lower() in lower and skill.lower() not in [x.lower() for x in found]:
+            found.append(skill)
+    return found[:20]
+
+def extract_experience(jd):
+    clean = remove_hourly_pay(jd)
+    patterns = [r'(?i)(\d+\s*(?:-|to)\s*\d+\s*(?:years?|yrs?)\s*(?:of\s*)?(?:experience|exp))', r'(?i)(\d+\s*(?:-|to)\s*\d+\s*(?:years?|yrs?))', r'(?i)(\d+\+?\s*(?:years?|yrs?)\s*(?:of\s*)?(?:experience|exp))', r'(?i)(\d+\+?\s*(?:years?|yrs?))']
+    for pattern in patterns:
+        m = re.search(pattern, clean)
+        if m:
+            return re.sub(r'(?i)\s*(?:of\s*)?(?:experience|exp)$', '', m.group(1)).strip()
+    return "Not specified"
+
+def extract_location(jd):
+    clean = remove_hourly_pay(jd)
+    lines = [x.strip(" •\t") for x in clean.splitlines() if x.strip()]
+    for line in lines:
+        m = re.match(r'(?i)\s*(?:location|work location|job location|based in)\s*[:=-]\s*(.+)', line)
+        if m:
+            return m.group(1).strip()[:120]
+    for phrase in ["Remote", "Hybrid", "On-site", "Onsite"]:
+        if re.search(r'(?i)\b' + re.escape(phrase) + r'\b', clean):
+            return phrase
+    return "Not specified"
+
+def google_search_url(query):
+    return "https://www.google.com/search?q=" + quote_plus(query)
+
+def build_search_links(title, skills, experience, location):
+    # Compensation/hourly pay is deliberately excluded from every search.
+    skill_terms = " ".join(f'"{s}"' for s in skills[:8])
+    base = f'"{title}" {skill_terms}'.strip()
+    if experience != "Not specified":
+        base += f' "{experience}"'
+    if location != "Not specified":
+        base += f' "{location}"'
+    links = {
+        "Naukri": google_search_url(f"site:naukri.com {base}"),
+        "Indeed": google_search_url(f"site:indeed.com {base}"),
+        "Foundit": google_search_url(f"site:foundit.in {base}"),
+        "GitHub — USA-oriented profile search (first)": google_search_url(f'site:github.com {base} ("United States" OR USA OR US) candidate developer'),
+        "GitHub — worldwide profile search": google_search_url(f"site:github.com {base} developer candidate resume"),
+        "GitHub — public resume/PDF search": google_search_url(f"site:github.com {base} (resume OR CV) (pdf OR .pdf)"),
+    }
+    return links
+
+records = load_records()
+job_title = st.text_input("Job Title", placeholder="e.g. Senior Python Developer")
+job_description = st.text_area("Job Description", placeholder="Paste the complete JD here…", height=260)
+
+if st.button("✨ Find Candidates", type="primary", use_container_width=True):
+    if not job_title.strip() or not job_description.strip():
+        st.error("Please enter both the Job Title and Job Description.")
+    else:
+        cleaned_jd = remove_hourly_pay(job_description)
+        skills = extract_skills(job_description)
+        experience = extract_experience(job_description)
+        location = extract_location(job_description)
+        rid = datetime.now().strftime("%Y%m%d-%H%M%S")
+        record = {
+            "id": rid,
+            "folder_name": job_title.strip(),
+            "job_title": job_title.strip(),
+            "job_description": cleaned_jd.strip(),
+            "required_skills": skills,
+            "experience": experience,
+            "location": location,
+            "hourly_rate": "IGNORED",
+            "created_at": datetime.now().isoformat(timespec="minutes"),
+            "search_links": build_search_links(job_title.strip(), skills, experience, location),
+            "candidate_sourcing_order": ["GitHub USA-oriented profile search", "GitHub worldwide profile search", "GitHub public resume/PDF search", "Naukri", "Indeed", "Foundit"]
+        }
+        records[rid] = record
+        save_records(records)
+        st.success("JD folder/record created. Hourly pay rate was ignored.")
+        st.subheader("Extracted criteria")
+        st.write("**Required skills:**", ", ".join(skills) if skills else "No recognized skills found")
+        st.write("**Experience:**", experience)
+        st.write("**JD location:**", location)
+        st.caption("Hourly rate/pay per hour is excluded from criteria and search queries.")
+        st.subheader("Candidate sourcing links")
+        st.info("GitHub USA-oriented profile search is listed first. GitHub location is not proof of U.S. citizenship; citizenship should only be assessed when lawful and explicitly disclosed.")
+        for source, url in record["search_links"].items():
+            st.markdown(f"- [{source}]({url})")
+        st.download_button("Export this JD folder (JSON)", json.dumps(record, ensure_ascii=False, indent=2), file_name=f"{rid}_jd_folder.json", mime="application/json")
+
+st.divider()
+st.subheader("📁 Saved JD folders")
+if not records:
+    st.caption("Your saved JD folders will appear here after the first search.")
+else:
+    for rid, record in sorted(records.items(), reverse=True):
+        label = f"{record.get('job_title', record.get('folder_name', 'JD'))} · {record.get('created_at', '')}"
+        with st.expander(label):
+            st.write("**Skills:**", ", ".join(record.get("required_skills", [])) or "None recognized")
+            st.write("**Experience:**", record.get("experience", "Not specified"))
+            st.write("**Location:**", record.get("location", "Not specified"))
+            for source, url in record.get("search_links", {}).items():
+                st.markdown(f"- [{source}]({url})")
+            st.download_button("Export folder", json.dumps(record, ensure_ascii=False, indent=2), file_name=f"{rid}.json", mime="application/json", key=f"export_{rid}")
+    st.download_button("Export all folders", json.dumps(records, ensure_ascii=False, indent=2), file_name="all_jd_folders.json", mime="application/json")
+
+st.caption("Prototype: this version generates search links and stores one JD record per search. It does not automatically scrape or download candidate resumes from third-party websites. Review results and collect only information you are authorized to use.")
+
